@@ -1,0 +1,950 @@
+{
+ "datasets": [
+  {
+   "name": "ds_runs",
+   "displayName": "Bench runs",
+   "queryLines": [
+    "SELECT run_ts, CASE WHEN provider = 'genie_agent' THEN 'Genie agent' ELSE 'Genie One' END AS surface, space_variant, questions, good, acceptable, needs_improvement,\n",
+    "  good_pct / 100.0 AS good_rate, avg_score, coalesce(regressions, 0) AS regressions,\n",
+    "  coalesce(improvements, 0) AS improvements, prev_run_id, run_id, run_url, bank_sha\n",
+    "FROM genie_bench_runs\n",
+    "WHERE bank_sha = (SELECT bank_sha FROM genie_bench_runs ORDER BY run_ts DESC LIMIT 1)\n",
+    "ORDER BY run_ts\n"
+   ]
+  },
+  {
+   "name": "ds_latest_agent",
+   "displayName": "Latest Genie agent run",
+   "queryLines": [
+    "SELECT good_pct / 100.0 AS good_rate, avg_score, coalesce(regressions, 0) AS regressions, questions,\n",
+    "  space_variant, run_ts\n",
+    "FROM genie_bench_runs\n",
+    "WHERE provider = 'genie_agent' AND bank_sha = (SELECT bank_sha FROM genie_bench_runs ORDER BY run_ts DESC LIMIT 1)\n",
+    "QUALIFY row_number() OVER (ORDER BY run_ts DESC) = 1\n"
+   ]
+  },
+  {
+   "name": "ds_latest_one",
+   "displayName": "Latest Genie One run",
+   "queryLines": [
+    "SELECT good_pct / 100.0 AS good_rate, avg_score, questions, run_ts\n",
+    "FROM genie_bench_runs\n",
+    "WHERE provider = 'genie_one' AND bank_sha = (SELECT bank_sha FROM genie_bench_runs ORDER BY run_ts DESC LIMIT 1)\n",
+    "QUALIFY row_number() OVER (ORDER BY run_ts DESC) = 1\n"
+   ]
+  },
+  {
+   "name": "ds_latest_results",
+   "displayName": "Latest answers per question",
+   "queryLines": [
+    "WITH latest AS (\n",
+    "  SELECT provider, max(run_ts) AS run_ts FROM genie_bench_runs WHERE bank_sha = (SELECT bank_sha FROM genie_bench_runs ORDER BY run_ts DESC LIMIT 1) GROUP BY provider\n",
+    ")\n",
+    "SELECT CASE WHEN r.provider = 'genie_agent' THEN 'Genie agent' ELSE 'Genie One' END AS surface, r.question_id, r.category, CASE r.designation WHEN 'good' THEN 'Good' WHEN 'needs_input' THEN 'Acceptable' WHEN 'bad' THEN 'Needs improvement' ELSE 'Ungraded' END AS rating, r.score,\n",
+    "  CASE r.prev_designation WHEN 'good' THEN 'Good' WHEN 'needs_input' THEN 'Acceptable'\n",
+    "    WHEN 'bad' THEN 'Needs improvement' ELSE NULL END AS previous_rating,\n",
+    "  CASE WHEN r.regressed THEN 'Regressed' ELSE '' END AS change, r.question, r.gold_answer,\n",
+    "  r.genie_answer, r.space_variant, r.run_ts\n",
+    "FROM genie_bench_results r JOIN latest l ON r.provider = l.provider AND r.run_ts = l.run_ts\n",
+    "ORDER BY surface, r.regressed DESC, r.score ASC NULLS FIRST\n"
+   ]
+  },
+  {
+   "name": "ds_ratings_by_category",
+   "displayName": "Latest ratings by category",
+   "queryLines": [
+    "WITH latest AS (\n",
+    "  SELECT provider, max(run_ts) AS run_ts FROM genie_bench_runs WHERE bank_sha = (SELECT bank_sha FROM genie_bench_runs ORDER BY run_ts DESC LIMIT 1) GROUP BY provider\n",
+    ")\n",
+    "SELECT CASE WHEN r.provider = 'genie_agent' THEN 'Genie agent' ELSE 'Genie One' END AS surface, r.category, CASE r.designation WHEN 'good' THEN 'Good' WHEN 'needs_input' THEN 'Acceptable' WHEN 'bad' THEN 'Needs improvement' ELSE 'Ungraded' END AS rating, count(*) AS answers\n",
+    "FROM genie_bench_results r JOIN latest l ON r.provider = l.provider AND r.run_ts = l.run_ts\n",
+    "GROUP BY ALL\n"
+   ]
+  },
+  {
+   "name": "ds_genie_queries",
+   "displayName": "SQL Genie ran on graded spaces (system.query.history)",
+   "queryLines": [
+    "SELECT DATE_TRUNC('HOUR', start_time) AS hour, execution_status,\n",
+    "  count(*) AS statements, avg(total_duration_ms) / 1000.0 AS avg_seconds\n",
+    "FROM system.query.history\n",
+    "WHERE query_source.genie_space_id IN (SELECT DISTINCT space_id FROM genie_bench_runs WHERE space_id IS NOT NULL)\n",
+    "  AND start_time >= current_timestamp() - INTERVAL 14 DAYS\n",
+    "GROUP BY ALL\n",
+    "ORDER BY hour\n"
+   ]
+  },
+  {
+   "name": "ds_genie_audit",
+   "displayName": "Genie agent events (system.access.audit)",
+   "queryLines": [
+    "SELECT DATE_TRUNC('HOUR', event_time) AS hour, action_name, count(*) AS events\n",
+    "FROM system.access.audit\n",
+    "WHERE service_name = 'aibiGenie'\n",
+    "  AND event_date >= current_date() - 14\n",
+    "  AND request_params['space_id'] IN (SELECT DISTINCT space_id FROM genie_bench_runs WHERE space_id IS NOT NULL)\n",
+    "GROUP BY ALL\n",
+    "ORDER BY hour\n"
+   ]
+  }
+ ],
+ "pages": [
+  {
+   "name": "quality",
+   "displayName": "Quality and drift",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layoutVersion": "GRID_V1",
+   "layout": [
+    {
+     "widget": {
+      "name": "title",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## Genie quality monitor\n",
+        "\n",
+        "A frozen question bank, asked every morning and graded against gold answers by MLflow judges. A good answer that slips in a later run is a regression. Report cards live on each MLflow run."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 2
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi_agent_good",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_latest_agent",
+         "fields": [
+          {
+           "name": "good_rate",
+           "expression": "`good_rate`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "good_rate",
+         "displayName": "Good answers, Genie agent",
+         "format": {
+          "type": "number-percent",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Good answers, Genie agent",
+        "showDescription": true,
+        "description": "Latest run \u00b7 score \u2265 0.75, or a clarifying question when one was due"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi_agent_score",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_latest_agent",
+         "fields": [
+          {
+           "name": "avg_score",
+           "expression": "`avg_score`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "avg_score",
+         "displayName": "Average correctness, Genie agent",
+         "format": {
+          "type": "number-plain",
+          "decimalPlaces": {
+           "type": "exact",
+           "places": 2
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Average correctness, Genie agent",
+        "showDescription": true,
+        "description": "Latest run \u00b7 mean judge score, 0 to 1"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi_agent_regressions",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_latest_agent",
+         "fields": [
+          {
+           "name": "regressions",
+           "expression": "`regressions`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "regressions",
+         "displayName": "Regressions vs previous run"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Regressions vs previous run",
+        "showDescription": true,
+        "description": "Latest Genie agent run \u00b7 alert fires above 0"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi_one_good",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_latest_one",
+         "fields": [
+          {
+           "name": "good_rate",
+           "expression": "`good_rate`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "good_rate",
+         "displayName": "Good answers, Genie One",
+         "format": {
+          "type": "number-percent",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Good answers, Genie One",
+        "showDescription": true,
+        "description": "Latest run \u00b7 same bank, no curated context"
+       }
+      }
+     },
+     "position": {
+      "x": 9,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "trend_good",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_runs",
+         "fields": [
+          {
+           "name": "run_ts",
+           "expression": "`run_ts`"
+          },
+          {
+           "name": "good_rate",
+           "expression": "`good_rate`"
+          },
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "line",
+       "encodings": {
+        "x": {
+         "fieldName": "run_ts",
+         "scale": {
+          "type": "temporal"
+         },
+         "displayName": "Run"
+        },
+        "y": {
+         "fieldName": "good_rate",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Good answers",
+         "format": {
+          "type": "number-percent",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        },
+        "color": {
+         "fieldName": "surface",
+         "scale": {
+          "type": "categorical",
+          "mappings": [
+           {
+            "value": "Genie agent",
+            "color": "#FF3621"
+           },
+           {
+            "value": "Genie One",
+            "color": "#2272B4"
+           }
+          ]
+         },
+         "displayName": "Surface"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Good answers per run",
+        "showDescription": true,
+        "description": "Drift shows up as a drop on the same frozen bank"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 5,
+      "width": 8,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "ratings_by_category",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_ratings_by_category",
+         "fields": [
+          {
+           "name": "category",
+           "expression": "`category`"
+          },
+          {
+           "name": "sum(answers)",
+           "expression": "SUM(`answers`)"
+          },
+          {
+           "name": "rating",
+           "expression": "`rating`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "sum(answers)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Answers"
+        },
+        "y": {
+         "fieldName": "category",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Category"
+        },
+        "color": {
+         "fieldName": "rating",
+         "scale": {
+          "type": "categorical",
+          "mappings": [
+           {
+            "value": "Good",
+            "color": "#2FA37A"
+           },
+           {
+            "value": "Acceptable",
+            "color": "#E3B34C"
+           },
+           {
+            "value": "Needs improvement",
+            "color": "#E8543E"
+           },
+           {
+            "value": "Ungraded",
+            "color": "#9AA8AE"
+           }
+          ]
+         },
+         "displayName": "Rating"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Latest ratings by question type",
+        "showDescription": true,
+        "description": "Both surfaces, latest run each"
+       }
+      }
+     },
+     "position": {
+      "x": 8,
+      "y": 5,
+      "width": 4,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "latest_answers",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_latest_results",
+         "fields": [
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          },
+          {
+           "name": "question_id",
+           "expression": "`question_id`"
+          },
+          {
+           "name": "category",
+           "expression": "`category`"
+          },
+          {
+           "name": "rating",
+           "expression": "`rating`"
+          },
+          {
+           "name": "score",
+           "expression": "`score`"
+          },
+          {
+           "name": "previous_rating",
+           "expression": "`previous_rating`"
+          },
+          {
+           "name": "change",
+           "expression": "`change`"
+          },
+          {
+           "name": "question",
+           "expression": "`question`"
+          },
+          {
+           "name": "gold_answer",
+           "expression": "`gold_answer`"
+          },
+          {
+           "name": "genie_answer",
+           "expression": "`genie_answer`"
+          },
+          {
+           "name": "space_variant",
+           "expression": "`space_variant`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "surface",
+          "displayName": "Surface"
+         },
+         {
+          "fieldName": "question_id",
+          "displayName": "Question ID"
+         },
+         {
+          "fieldName": "category",
+          "displayName": "Type"
+         },
+         {
+          "fieldName": "rating",
+          "displayName": "Rating"
+         },
+         {
+          "fieldName": "score",
+          "displayName": "Score",
+          "format": {
+           "type": "number-plain",
+           "decimalPlaces": {
+            "type": "exact",
+            "places": 2
+           }
+          }
+         },
+         {
+          "fieldName": "previous_rating",
+          "displayName": "Previous rating"
+         },
+         {
+          "fieldName": "change",
+          "displayName": "Change"
+         },
+         {
+          "fieldName": "question",
+          "displayName": "Question"
+         },
+         {
+          "fieldName": "gold_answer",
+          "displayName": "Gold answer"
+         },
+         {
+          "fieldName": "genie_answer",
+          "displayName": "Genie answer"
+         },
+         {
+          "fieldName": "space_variant",
+          "displayName": "Space variant"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Latest answer to every question",
+        "showDescription": true,
+        "description": "Regressions first, then lowest scores. Open the MLflow trace from the run for the full answer and SQL."
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 11,
+      "width": 12,
+      "height": 8
+     }
+    },
+    {
+     "widget": {
+      "name": "run_history",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_runs",
+         "fields": [
+          {
+           "name": "run_ts",
+           "expression": "`run_ts`"
+          },
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          },
+          {
+           "name": "space_variant",
+           "expression": "`space_variant`"
+          },
+          {
+           "name": "questions",
+           "expression": "`questions`"
+          },
+          {
+           "name": "good",
+           "expression": "`good`"
+          },
+          {
+           "name": "acceptable",
+           "expression": "`acceptable`"
+          },
+          {
+           "name": "needs_improvement",
+           "expression": "`needs_improvement`"
+          },
+          {
+           "name": "avg_score",
+           "expression": "`avg_score`"
+          },
+          {
+           "name": "regressions",
+           "expression": "`regressions`"
+          },
+          {
+           "name": "improvements",
+           "expression": "`improvements`"
+          },
+          {
+           "name": "run_url",
+           "expression": "`run_url`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "run_ts",
+          "displayName": "Run (UTC)"
+         },
+         {
+          "fieldName": "surface",
+          "displayName": "Surface"
+         },
+         {
+          "fieldName": "space_variant",
+          "displayName": "Space variant"
+         },
+         {
+          "fieldName": "questions",
+          "displayName": "Questions"
+         },
+         {
+          "fieldName": "good",
+          "displayName": "Good"
+         },
+         {
+          "fieldName": "acceptable",
+          "displayName": "Acceptable"
+         },
+         {
+          "fieldName": "needs_improvement",
+          "displayName": "Needs improvement"
+         },
+         {
+          "fieldName": "avg_score",
+          "displayName": "Avg score",
+          "format": {
+           "type": "number-plain",
+           "decimalPlaces": {
+            "type": "exact",
+            "places": 2
+           }
+          }
+         },
+         {
+          "fieldName": "regressions",
+          "displayName": "Regressions"
+         },
+         {
+          "fieldName": "improvements",
+          "displayName": "Improvements"
+         },
+         {
+          "fieldName": "run_url",
+          "displayName": "MLflow run",
+          "link": {
+           "templatedURL": "{{@}}"
+          }
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Run history",
+        "showDescription": true,
+        "description": "One row per bench run; the report card is the genie_bench_report.html artifact on each run"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 19,
+      "width": 12,
+      "height": 6
+     }
+    }
+   ]
+  },
+  {
+   "name": "usage",
+   "displayName": "Usage",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layoutVersion": "GRID_V1",
+   "layout": [
+    {
+     "widget": {
+      "name": "usage_title",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## Genie usage on the graded agents\n",
+        "\n",
+        "The same spaces seen through system tables: every SQL statement Genie ran (system.query.history, query_source.genie_space_id) and every Genie agent event (system.access.audit, service aibiGenie). Last 14 days."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 2
+     }
+    },
+    {
+     "widget": {
+      "name": "genie_statements",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_genie_queries",
+         "fields": [
+          {
+           "name": "hour",
+           "expression": "`hour`"
+          },
+          {
+           "name": "sum(statements)",
+           "expression": "SUM(`statements`)"
+          },
+          {
+           "name": "execution_status",
+           "expression": "`execution_status`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "hour",
+         "scale": {
+          "type": "temporal"
+         },
+         "displayName": "Hour"
+        },
+        "y": {
+         "fieldName": "sum(statements)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "SQL statements"
+        },
+        "color": {
+         "fieldName": "execution_status",
+         "scale": {
+          "type": "categorical",
+          "mappings": [
+           {
+            "value": "FINISHED",
+            "color": "#2FA37A"
+           },
+           {
+            "value": "FAILED",
+            "color": "#E8543E"
+           },
+           {
+            "value": "CANCELED",
+            "color": "#9AA8AE"
+           }
+          ]
+         },
+         "displayName": "Status"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "SQL statements Genie ran",
+        "showDescription": true,
+        "description": "system.query.history \u00b7 failed spikes feed the daily alert"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 2,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "genie_events",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_genie_audit",
+         "fields": [
+          {
+           "name": "hour",
+           "expression": "`hour`"
+          },
+          {
+           "name": "sum(events)",
+           "expression": "SUM(`events`)"
+          },
+          {
+           "name": "action_name",
+           "expression": "`action_name`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "hour",
+         "scale": {
+          "type": "temporal"
+         },
+         "displayName": "Hour"
+        },
+        "y": {
+         "fieldName": "sum(events)",
+         "scale": {
+          "type": "quantitative"
+         },
+         "displayName": "Events"
+        },
+        "color": {
+         "fieldName": "action_name",
+         "scale": {
+          "type": "categorical"
+         },
+         "displayName": "Action"
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie agent events",
+        "showDescription": true,
+        "description": "system.access.audit \u00b7 aibiGenie: conversations, feedback, review requests"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 2,
+      "width": 6,
+      "height": 6
+     }
+    }
+   ]
+  }
+ ],
+ "uiSettings": {
+  "theme": {
+   "canvasBackgroundColor": {
+    "light": "#F9F7F4",
+    "dark": "#11171C"
+   },
+   "widgetBackgroundColor": {
+    "light": "#FFFFFF",
+    "dark": "#1B3139"
+   },
+   "widgetBorderColor": {
+    "light": "#FFFFFF",
+    "dark": "#1B3139"
+   },
+   "fontColor": {
+    "light": "#1B3139",
+    "dark": "#EEEDE9"
+   },
+   "selectionColor": {
+    "light": "#2272B4",
+    "dark": "#8ACAFF"
+   },
+   "visualizationColors": [
+    "#FF3621",
+    "#2272B4",
+    "#2FA37A",
+    "#E3B34C",
+    "#7E5BA6",
+    "#00A3B4",
+    "#C98552"
+   ],
+   "widgetHeaderAlignment": "LEFT"
+  }
+ }
+}

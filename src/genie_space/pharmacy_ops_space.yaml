@@ -1,0 +1,87 @@
+# Genie agent as code: the Pharmacy Operations agent.
+#
+# apply_space_config.py creates the space by title if it is missing, otherwise replaces its
+# serialized config with this file. No space IDs are
+# stored. ${catalog} and ${schema} resolve from the job parameters.
+#
+# Two variants:
+#   baseline - the curated agent: governed metric view, definitions, example SQL
+#   degraded - a realistic bad change: raw tables swapped in, instructions and examples dropped.
+#              Use it to show the bench catching a regression, then rerun baseline.
+
+description: >-
+  Ask about pharmacy operations: fill rate, cancellations, fill turnaround, on-time home
+  delivery, generic share, customer savings and patients served. Synthetic demo data,
+  October 2025 to September 2026. Quarters are calendar quarters.
+
+variants:
+  baseline:
+    metric_views:
+      - identifier: ${catalog}.${schema}.fill_metrics
+    tables: []
+    instructions: |
+      Use the fill_metrics metric view for every question. Always wrap measures in MEASURE() and use GROUP BY ALL.
+
+      Definitions (they match the metric view):
+      - Fill rate = fills completed / fills submitted. A fill is completed when fill_status = FILLED.
+      - Cancellation rate = cancelled requests / fills submitted.
+      - On-time delivery applies to home delivery only: a fill is on time when it is delivered within 48 hours of being filled. Pickup is excluded.
+      - Fill turnaround = hours from submission to fill, completed fills only.
+      - Customer savings = list price minus customer price on completed fills.
+      - Unique patients = distinct patients with at least one completed fill.
+
+      Time: data runs from October 2025 through September 2026. Quarters are calendar quarters (2026-Q3 = July to September 2026). "This year" and "year to date" mean January through September 2026. Filter on Submitted Month or Submitted Quarter.
+
+      Answer style: show rates as percentages with one decimal, hours with one decimal, money in USD with no cents. State the time period you used.
+
+      If a question names no metric or no time period (for example "show me the breakdown"), do not guess. Ask which metric and period the user wants, and list a few options such as fill rate, on-time delivery or customer savings.
+    example_sqls:
+      - question: "What was the fill rate by month?"
+        sql: |-
+          SELECT `Submitted Month`, MEASURE(`Fill Rate`) AS fill_rate
+          FROM ${catalog}.${schema}.fill_metrics
+          GROUP BY ALL
+          ORDER BY `Submitted Month`
+      - question: "What was the on-time delivery rate by partner type last quarter?"
+        sql: |-
+          SELECT `Partner Type`, MEASURE(`On-Time Delivery Rate`) AS on_time_delivery_rate
+          FROM ${catalog}.${schema}.fill_metrics
+          WHERE `Submitted Quarter` = '2026-Q3'
+          GROUP BY ALL
+          ORDER BY on_time_delivery_rate DESC
+      - question: "Which drug classes saved customers the most this year?"
+        sql: |-
+          SELECT `Drug Class`, MEASURE(`Customer Savings`) AS customer_savings
+          FROM ${catalog}.${schema}.fill_metrics
+          WHERE `Submitted Month` BETWEEN DATE'2026-01-01' AND DATE'2026-09-01'
+          GROUP BY ALL
+          ORDER BY customer_savings DESC
+    sample_questions:
+      - "What was our fill rate last quarter?"
+      - "How did on-time delivery trend by month?"
+      - "Which region cancels the most fills?"
+      - "What is average fill turnaround by partner type?"
+    column_configs:
+      - column_name: Channel
+        enable_entity_matching: true
+        enable_format_assistance: true
+      - column_name: Drug Class
+        enable_entity_matching: true
+        enable_format_assistance: true
+      - column_name: Partner Type
+        enable_entity_matching: true
+        enable_format_assistance: true
+      - column_name: Region
+        enable_entity_matching: true
+        enable_format_assistance: true
+
+  degraded:
+    metric_views: []
+    tables:
+      - identifier: ${catalog}.${schema}.fills
+      - identifier: ${catalog}.${schema}.pharmacies
+    instructions: ""
+    example_sqls: []
+    sample_questions:
+      - "What was our fill rate last quarter?"
+    column_configs: []

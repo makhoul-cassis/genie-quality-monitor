@@ -1,0 +1,118 @@
+resources:
+  jobs:
+    setup_demo_data:
+      name: "Genie quality monitor - 1. set up synthetic pharmacy data"
+      # One-off: synthetic fills + pharmacies, the fill_metrics metric view, and UC comments.
+      # Deterministic (fixed seed, fixed dates), so the gold answers in questions.yaml stay true.
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: generate_data
+          notebook_task:
+            notebook_path: ../src/setup/generate_pharmacy_data.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+          environment_key: default
+          timeout_seconds: 1800
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+
+    genie_quality_monitor:
+      name: "Genie quality monitor - 2. daily Genie quality and drift bench"
+      # Daily: apply the agent config from YAML, then ask the frozen bank, grade, report, diff.
+      # Run with space_variant=degraded to simulate a bad space change and watch the bench
+      # flag the regressions; run again with baseline to recover.
+      max_concurrent_runs: 1
+      schedule:
+        quartz_cron_expression: "0 0 7 * * ?"
+        timezone_id: "America/New_York"
+        pause_status: ${var.schedule_pause_status}
+      parameters:
+        - name: space_variant
+          default: baseline
+        - name: question_limit
+          default: ""
+        - name: brand
+          default: "Pharmacy operations · Genie quality monitor"
+        # false = grade only the Genie agent (about 4 minutes; use it for a live demo)
+        - name: include_genie_one
+          default: "true"
+      tasks:
+        - task_key: apply_space_config
+          notebook_task:
+            notebook_path: ../src/genie_space/apply_space_config.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              warehouse_id: ${var.warehouse_id}
+              space_title: ${var.space_title}
+              space_variant: "{{job.parameters.space_variant}}"
+              config_path: ${workspace.file_path}/src/genie_space/pharmacy_ops_space.yaml
+          environment_key: default
+          timeout_seconds: 600
+
+        - task_key: bench_genie_agent
+          depends_on:
+            - task_key: apply_space_config
+          notebook_task:
+            notebook_path: ../src/genie_bench/run_bench.py
+            base_parameters:
+              provider: genie_agent
+              space_id: "{{tasks.apply_space_config.values.space_id}}"
+              space_variant: "{{job.parameters.space_variant}}"
+              experiment_name: ${var.experiment_name}
+              bank_path: ""
+              question_limit: "{{job.parameters.question_limit}}"
+              prev_run_id: ""
+              brand: "{{job.parameters.brand}}"
+              results_schema: ${var.catalog}.${var.schema}
+          environment_key: bench
+          timeout_seconds: 3600
+
+        - task_key: include_genie_one
+          condition_task:
+            op: EQUAL_TO
+            left: "{{job.parameters.include_genie_one}}"
+            right: "true"
+
+        - task_key: bench_genie_one
+          # Same bank, Genie One surface. Sequential, so the two
+          # benches never compete for Genie throughput. ALL_SUCCESS (the default) is required:
+          # ALL_DONE would run this task even when include_genie_one evaluates to false.
+          depends_on:
+            - task_key: bench_genie_agent
+            - task_key: include_genie_one
+              outcome: "true"
+          notebook_task:
+            notebook_path: ../src/genie_bench/run_bench.py
+            base_parameters:
+              provider: genie_one
+              space_id: ""
+              space_variant: "{{job.parameters.space_variant}}"
+              experiment_name: ${var.experiment_name}
+              bank_path: ""
+              question_limit: "{{job.parameters.question_limit}}"
+              prev_run_id: ""
+              brand: "{{job.parameters.brand}}"
+              results_schema: ${var.catalog}.${var.schema}
+          environment_key: bench
+          timeout_seconds: 3600
+
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+            dependencies:
+              - pyyaml
+        - environment_key: bench
+          spec:
+            environment_version: "4"
+            dependencies:
+              - mistune>=3,<4
+              - pyyaml
+              # mlflow.genai scorers (Correctness/Guidelines) are not in the serverless base;
+              # databricks-agents provides the genai evaluation harness and a recent mlflow.
+              - databricks-agents
+              - mlflow>=3.1

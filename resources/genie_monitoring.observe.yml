@@ -1,0 +1,45 @@
+resources:
+  dashboards:
+    genie_quality_dashboard:
+      display_name: "Genie quality monitor"
+      file_path: ../src/dashboard/genie_quality_monitor.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      dataset_catalog: ${var.catalog}
+      dataset_schema: ${var.schema}
+
+  alerts:
+    genie_bench_regression:
+      display_name: "Genie agent regression: Pharmacy Operations"
+      # Fires when the latest Genie agent bench run has any regression vs the previous run, or
+      # when fewer than 80% of its answers are Good (the agent's accuracy bar). Runs an hour
+      # after the 07:00 bench so the owner sees it with the morning report card.
+      query_text: |-
+        SELECT CASE WHEN coalesce(regressions, 0) > 0 OR good_pct < 80 THEN 1 ELSE 0 END AS breach,
+               regressions, good_pct, run_url
+        FROM ${var.catalog}.${var.schema}.genie_bench_runs
+        WHERE provider = 'genie_agent'
+        QUALIFY row_number() OVER (ORDER BY run_ts DESC) = 1
+      warehouse_id: ${var.warehouse_id}
+      custom_summary: "Genie agent quality dropped: {{QUERY_RESULT_VALUE}}"
+      custom_description: |-
+        The latest bench run of the Pharmacy Operations Genie agent regressed or fell below the
+        80% Good bar. Open the Genie quality monitor dashboard and the run's report card
+        (genie_bench_report.html), fix the space config in pharmacy_ops_space.yaml, and rerun
+        the genie_quality_monitor job.
+      evaluation:
+        comparison_operator: GREATER_THAN
+        source:
+          name: breach
+          display: breach
+        threshold:
+          value:
+            double_value: 0
+        empty_result_state: OK
+        notification:
+          notify_on_ok: true
+          subscriptions:
+            - user_email: ${workspace.current_user.userName}
+      schedule:
+        quartz_cron_schedule: "0 0 8 * * ?"
+        timezone_id: "America/New_York"
+        pause_status: ${var.schedule_pause_status}

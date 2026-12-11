@@ -1,0 +1,39 @@
+# Genie quality and drift monitor on a synthetic pharmacy operations domain:
+#   1. setup_demo_data      - synthetic fills + pharmacies, a UC metric view, table comments
+#   2. genie_quality_monitor - apply the Genie agent config from YAML (space as code), then run
+#                              the fixed question bank against the agent and Genie One, grade it
+#                              with mlflow.genai judges, render the report card, diff vs the
+#                              previous run (drift) and append results to Delta for the dashboard
+#   3. dashboard + alert    - Genie quality monitor dashboard and a regression alert
+bundle:
+  name: genie-quality-monitor
+  engine: direct
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Unity Catalog catalog for the demo data and bench results (pass --var catalog=...)
+  schema:
+    description: Schema for the demo data and bench results
+    default: genie_monitoring_demo
+  warehouse_id:
+    description: SQL warehouse ID for Genie, the metric view, the dashboard and the alert (pass --var warehouse_id=...)
+  space_title:
+    description: Genie agent title (the space is created or updated by title, never by a stored ID)
+    default: Pharmacy Operations
+  experiment_name:
+    description: MLflow experiment that holds one evaluation run per bench run
+    default: /Users/${workspace.current_user.userName}/genie-quality-monitor
+  schedule_pause_status:
+    description: Schedule state for the daily bench job and the regression alert
+    default: PAUSED
+
+targets:
+  # No `mode: development`: it would force every schedule to pause. `schedule_pause_status`
+  # controls the schedules instead. The workspace comes from your CLI profile (--profile).
+  dev:
+    default: true
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}

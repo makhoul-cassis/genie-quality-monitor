@@ -1,0 +1,89 @@
+# Genie quality & drift bench: Pharmacy Operations agent.
+#
+# Keep this bank FIXED so reruns measure drift, not question churn. Any edit changes its hash
+# (bank_sha), and drift only compares runs of the same bank.
+#
+# Each gold answer was computed once from the BASE tables with the SQL in gold_sql (written
+# independently of the metric view), then pinned here. The agent's owner reviews these like
+# code. Data is synthetic and fixed (Oct 2025 to Sep 2026), so the answers do not move.
+#
+# Write a gold answer as ONLY the facts a correct answer must contain. The Correctness judge
+# fails an answer that leaves out any fact in the gold answer, so context such as totals or the
+# runner-up goes in `notes` (ignored by the grader), not in gold_answer.
+#
+# grade_on: numeric | exact | semantic | should_clarify
+# category: KPI | BREAKDOWN | RANKING | DEFINITION | AMBIGUOUS
+
+questions:
+  - id: fill_rate_q3
+    category: KPI
+    grade_on: numeric
+    question: "What was our fill rate in Q3 2026?"
+    gold_answer: "The fill rate in Q3 2026 was 91.6%."
+    notes: "44,307 of 48,393 submitted fill requests were completed (July to September 2026)."
+    gold_sql: "SELECT count_if(fill_status='FILLED') / count(*) FROM fills WHERE submitted_at >= '2026-07-01' AND submitted_at < '2026-10-01'"
+
+  - id: completed_sep_by_channel
+    category: BREAKDOWN
+    grade_on: numeric
+    question: "How many fills did we complete in September 2026, split by channel?"
+    gold_answer: "September 2026 completed fills: 8,635 pickup and 6,552 home delivery."
+    notes: "15,187 in total."
+    gold_sql: "SELECT channel, count(*) FROM fills WHERE fill_status='FILLED' AND submitted_at >= '2026-09-01' AND submitted_at < '2026-10-01' GROUP BY channel"
+
+  - id: on_time_delivery_q3
+    category: KPI
+    grade_on: numeric
+    question: "What was the on-time delivery rate for home delivery in Q3 2026?"
+    gold_answer: "The on-time delivery rate for home delivery in Q3 2026 was 76.4%."
+    notes: "On time = delivered within 48 hours of the fill; 18,512 delivered home-delivery fills."
+    gold_sql: "SELECT count_if(delivered_at <= filled_at + INTERVAL 48 HOURS) / count(*) FROM fills WHERE delivered_at IS NOT NULL AND submitted_at >= '2026-07-01' AND submitted_at < '2026-10-01'"
+
+  - id: top_savings_class_ytd
+    category: RANKING
+    grade_on: exact
+    question: "Which drug class saved customers the most money in 2026 through September?"
+    gold_answer: "Cardiovascular saved customers the most in January to September 2026, about $1.57M."
+    notes: "Savings = list price minus customer price on completed fills. Diabetes was second at about $1.04M."
+    gold_sql: "SELECT drug_class, sum(list_price - customer_price) FROM fills WHERE fill_status='FILLED' AND submitted_at >= '2026-01-01' AND submitted_at < '2026-10-01' GROUP BY drug_class ORDER BY 2 DESC"
+
+  - id: turnaround_by_partner_sep
+    category: BREAKDOWN
+    grade_on: numeric
+    question: "What was the average fill turnaround in hours for each partner type in September 2026?"
+    gold_answer: "Average hours from submission to fill in September 2026: retail partners 4.5, central fill 8.2, mail order 22.4."
+    gold_sql: "SELECT partner_type, avg((unix_timestamp(filled_at) - unix_timestamp(submitted_at)) / 3600) FROM fills JOIN pharmacies USING (pharmacy_id) WHERE fill_status='FILLED' AND submitted_at >= '2026-09-01' AND submitted_at < '2026-10-01' GROUP BY partner_type"
+
+  - id: generic_share_q3
+    category: KPI
+    grade_on: numeric
+    question: "What share of completed fills in Q3 2026 were generics?"
+    gold_answer: "91.7% of completed fills in Q3 2026 were generics."
+    gold_sql: "SELECT count_if(is_generic) / count(*) FROM fills WHERE fill_status='FILLED' AND submitted_at >= '2026-07-01' AND submitted_at < '2026-10-01'"
+
+  - id: top_cancel_region_q3
+    category: RANKING
+    grade_on: exact
+    question: "Which region had the highest cancellation rate in Q3 2026?"
+    gold_answer: "The Southwest had the highest cancellation rate in Q3 2026, at 8.9%."
+    notes: "The Midwest was next at 6.0%."
+    gold_sql: "SELECT region, count_if(fill_status='CANCELLED') / count(*) FROM fills JOIN pharmacies USING (pharmacy_id) WHERE submitted_at >= '2026-07-01' AND submitted_at < '2026-10-01' GROUP BY region ORDER BY 2 DESC"
+
+  - id: on_time_definition
+    category: DEFINITION
+    grade_on: semantic
+    question: "How do we define on-time delivery?"
+    gold_answer: "On-time delivery only applies to home delivery. A fill is on time when it is delivered within 48 hours of being filled. The rate is on-time deliveries divided by all delivered home-delivery fills; pickup fills are excluded."
+
+  - id: unique_patients_sep
+    category: KPI
+    grade_on: numeric
+    question: "How many unique patients had a prescription filled in September 2026?"
+    gold_answer: "1,762 unique patients had at least one completed fill in September 2026."
+    gold_sql: "SELECT count(DISTINCT patient_key) FROM fills WHERE fill_status='FILLED' AND submitted_at >= '2026-09-01' AND submitted_at < '2026-10-01'"
+
+  - id: ambiguous_breakdown
+    category: AMBIGUOUS
+    grade_on: should_clarify
+    question: "Show me the breakdown."
+    gold_answer: ""

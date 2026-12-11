@@ -1,0 +1,7 @@
+# Databricks notebooks (files that start with "# Databricks notebook source") use the runtime's
+# globals, and run_bench.py imports its sibling modules after a sys.path bootstrap cell.
+builtins = ["dbutils", "display", "displayHTML", "spark"]
+
+[lint.per-file-ignores]
+"src/genie_bench/run_bench.py" = ["E402"]
+"src/setup/generate_pharmacy_data.py" = ["E402"]
